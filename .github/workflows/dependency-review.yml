@@ -1,0 +1,24 @@
+# Revue des dépendances ajoutées ou modifiées par une pull request.
+# Compare le graphe de dépendances de la branche avec celui de main et échoue
+# si une dépendance introduite a une vulnérabilité connue de sévérité high ou critical.
+name: dependency-review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
