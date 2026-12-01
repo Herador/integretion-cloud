@@ -101,3 +101,49 @@ Lecture d'un SBOM (à compléter après l'exécution sur `main`) :
 | Paquet système (Alpine) | A_COMPLETER | A_COMPLETER |
 | Bibliothèque applicative (Java) | A_COMPLETER | A_COMPLETER |
 
+## 6. Signature et attestations
+
+Le job `<Service> supply chain` s'exécute uniquement après publication sur `main`. Il reçoit seulement les permissions dont il a besoin :
+
+| Permission | Usage |
+|---|---|
+| `contents: read` | lecture du dépôt |
+| `id-token: write` | jeton OIDC du workflow, utilisé par Cosign et par les attestations |
+| `attestations: write` | enregistrement des attestations auprès de GitHub |
+| `security-events: write` | publication du rapport Trivy dans l'onglet Security |
+
+Les jobs de tests, de qualité et d'image conservent `contents: read`.
+
+1. Cosign est installé par `sigstore/cosign-installer`.
+2. `cosign sign --yes image@digest` signe sans clé : Sigstore délivre un certificat éphémère lié à l'identité OIDC du workflow. Aucune clé privée persistante ni aucun secret de signature n'est stocké. La signature est enregistrée dans Docker Hub, à côté de l'image (d'où la connexion au registre).
+3. `actions/attest` sans `sbom-path` produit une attestation de provenance SLSA (dépôt, commit, workflow).
+4. `actions/attest` avec `sbom-path` produit une attestation SBOM qui associe le fichier SPDX au même digest.
+
+Choix du registre : le TP utilise GHCR, le projet publie sur Docker Hub (exigence du projet d'intégration cloud). Cosign, les attestations GitHub et Trivy fonctionnent de la même façon. La contrepartie est un token Docker Hub permanent stocké dans les secrets du dépôt, alors que GHCR n'utiliserait que le jeton temporaire du workflow (`packages: write`).
+
+## 7. Vérification avant le scan
+
+Le workflow vérifie sa propre sortie avant de l'analyser :
+
+- `cosign verify` avec `--certificate-identity` égal à l'URL du workflow (`https://github.com/<dépôt>/.github/workflows/<service>.yml@refs/heads/main`) et `--certificate-oidc-issuer https://token.actions.githubusercontent.com` ;
+- `gh attestation verify oci://image@digest --repo <dépôt>` pour la provenance ;
+- une seconde vérification limitée au prédicat SPDX (`--predicate-type https://spdx.dev/Document/v2.3`) pour l'attestation SBOM.
+
+Trivy analyse ensuite `image@digest`, exactement la référence signée et vérifiée. Le rapport SARIF est publié dans l'onglet Security (catégorie `trivy-<service>`) et en artefact conservé 7 jours. Le scan ne bloque pas la publication : il documente les vulnérabilités de l'image livrée ; les rendre bloquantes demanderait une politique de seuil et de dérogations.
+
+## 8. Lecture des preuves
+
+Exécution analysée : A_COMPLETER (lien vers l'exécution du workflow sur `main`).
+
+| Élément | catalog-service | order-service |
+|---|---|---|
+| Digest vérifié | A_COMPLETER | A_COMPLETER |
+| Identité du certificat Cosign | A_COMPLETER | A_COMPLETER |
+| Dépôt de la provenance | A_COMPLETER | A_COMPLETER |
+| Commit de la provenance | A_COMPLETER | A_COMPLETER |
+| Composant système (SBOM) | A_COMPLETER | A_COMPLETER |
+| Bibliothèque applicative (SBOM) | A_COMPLETER | A_COMPLETER |
+| Rapport Trivy | A_COMPLETER | A_COMPLETER |
+
+Le digest, l'identité, le dépôt, le commit et les deux composants sont repris dans le résumé de chaque job `supply chain`. Le rapport Trivy est consultable dans Security, Code scanning.
+
