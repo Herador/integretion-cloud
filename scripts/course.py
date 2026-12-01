@@ -10,6 +10,7 @@ Il s'arrête au premier échec et retourne le code 1.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -92,6 +93,71 @@ def lint():
     lint_order()
 
 
+# ---------- Politique de chaîne logicielle ----------
+
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+USES_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*[\"']?([^\"'\s#]+)")
+FROM_LINE = re.compile(r"^\s*FROM\s+(.+)$", re.IGNORECASE)
+
+
+def check_workflows(errors):
+    count = 0
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        lines = workflow.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, start=1):
+            match = USES_LINE.match(line)
+            if not match:
+                continue
+            ref = match.group(1)
+            where = f"{workflow.relative_to(ROOT).as_posix()}:{number}"
+            if ref.startswith("./"):
+                continue  # action locale, versionnée avec le dépôt
+            count += 1
+            if ref.startswith("docker://"):
+                if not IMAGE_DIGEST.search(ref):
+                    errors.append(f"{where} : image d'action sans digest SHA-256 : {ref}")
+                continue
+            version = ref.partition("@")[2]
+            if not FULL_SHA.match(version):
+                errors.append(f"{where} : action sans SHA complet : {ref}")
+    return count
+
+
+def check_dockerfiles(errors):
+    count = 0
+    for dockerfile in sorted(ROOT.glob("*/Dockerfile")):
+        stages = set()
+        lines = dockerfile.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, start=1):
+            match = FROM_LINE.match(line)
+            if not match:
+                continue
+            words = [w for w in match.group(1).split() if not w.startswith("--")]
+            image = words[0]
+            where = f"{dockerfile.relative_to(ROOT).as_posix()}:{number}"
+            # "FROM build" réutilise une étape précédente : ce n'est pas une image distante
+            if image.lower() not in stages and image != "scratch":
+                count += 1
+                if not IMAGE_DIGEST.search(image):
+                    errors.append(f"{where} : FROM sans digest SHA-256 : {image}")
+            if len(words) >= 3 and words[1].lower() == "as":
+                stages.add(words[2].lower())
+    return count
+
+
+def supply_chain_policy():
+    """Refuse une action sans SHA complet et une image de base sans digest."""
+    errors = []
+    actions = check_workflows(errors)
+    images = check_dockerfiles(errors)
+    for error in errors:
+        print(f"  REFUSÉ  {error}")
+    if errors:
+        raise CommandError(f"{len(errors)} référence(s) mutable(s)")
+    print(f"supply-chain-policy : {actions} actions et {images} images de base épinglées")
+
+
 # ---------- Portes locales : tests puis qualité ----------
 
 def verify():
@@ -100,9 +166,10 @@ def verify():
     Ne construit pas les images, ne lance pas Gitleaks et ne publie aucun rapport :
     ces responsabilités restent dans GitHub Actions.
     """
+    supply_chain_policy()
     test()
     lint()
-    print("\nverify : tests et qualité OK")
+    print("\nverify : politique, tests et qualité OK")
 
 
 # ---------- Docker Compose ----------
@@ -181,6 +248,7 @@ COMMANDS = {
     "lint-catalog": lint_catalog,
     "lint-order": lint_order,
     "lint": lint,
+    "supply-chain-policy": supply_chain_policy,
     "verify": verify,
     "compose-up": compose_up,
     "compose-down": compose_down,
