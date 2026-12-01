@@ -1,0 +1,41 @@
+# Mises à jour automatiques des références épinglées.
+# Dependabot ouvre des pull requests ordinaires : elles passent les 7 contrôles requis
+# et sont relues avant fusion. Une référence ne change donc jamais sans trace dans Git.
+version: 2
+updates:
+  # Actions GitHub : met à jour le SHA et le commentaire de version
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"
+
+  # Images de base des Dockerfile : met à jour le digest
+  - package-ecosystem: docker
+    directories:
+      - /catalog-service
+      - /order-service
+    schedule:
+      interval: weekly
+    groups:
+      images-de-base:
+        patterns: ["*"]
+    commit-message:
+      prefix: "build(deps)"
+
+  # Dépendances Maven (Spring Boot, Checkstyle...)
+  - package-ecosystem: maven
+    directories:
+      - /catalog-service
+      - /order-service
+    schedule:
+      interval: weekly
+    groups:
+      maven-mineures:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "build(deps)"
