@@ -70,3 +70,34 @@ Elle parcourt `.github/workflows/*.yml` et les Dockerfile des services, et refus
 - une instruction `FROM` sans digest `@sha256:` de 64 caractères (une référence à une étape précédente du même Dockerfile, ou `scratch`, n'est pas une image distante).
 
 Observation : avec `actions/checkout@v5` réintroduit temporairement, la commande affiche `REFUSÉ .github/workflows/order-service.yml:39 : action sans SHA complet : actions/checkout@v5` et retourne le code 1. Après restauration du SHA : `22 actions et 4 images de base épinglées`, code 0.
+
+## 4. Revue des dépendances
+
+Paramètres du dépôt (Settings, Advanced Security) : graphe de dépendances et alertes Dependabot activés.
+
+Workflow `dependency-review`, job `Dependency review`, déclenché uniquement sur `pull_request`. Il compare le graphe de dépendances de la branche avec celui de `main` et échoue si une dépendance introduite présente une vulnérabilité de sévérité `high` ou `critical` (`fail-on-severity: high`). Permissions : `contents: read`.
+
+Dependency review et Trivy ne répondent pas à la même question :
+
+- Dependency review examine le changement : ce que la pull request ajoute ou modifie dans les manifestes (`pom.xml`, workflows). Il intervient avant la fusion, au moment où le changement est encore facile à refuser, et ne voit que les dépendances déclarées.
+- Trivy examine le résultat : le contenu réel de l'image finale, y compris les paquets système hérités de l'image de base et les bibliothèques embarquées dans le jar. Il détecte aussi une vulnérabilité publiée après la fusion, sur une dépendance qui n'a pas changé.
+
+Limite : pour Maven, le graphe de GitHub est construit à partir des `pom.xml` sans résolution complète ; les dépendances transitives gérées par le parent Spring Boot peuvent y manquer. Une action de soumission de dépendances Maven comblerait cette lacune ; elle n'est pas mise en place dans ce TP.
+
+## 5. SBOM
+
+Job `<Service> supply chain`, exécuté uniquement après publication sur `main` (`needs: image`).
+
+- Le job image expose le digest renvoyé par Buildx (`steps.build.outputs.digest`) ; le job suivant construit la référence `docker.io/herador/<service>@sha256:...` à partir de cette sortie, sans passer par un tag.
+- Syft (`anchore/sbom-action`) génère un SBOM au format `spdx-json` sur cette référence.
+- Un fichier par service : `catalog-sbom.spdx.json` et `order-sbom.spdx.json`, publiés comme artefacts conservés 7 jours.
+
+Sur `main`, la concurrence n'annule plus une exécution en cours : une publication interrompue entre le push de l'image et la production des preuves laisserait une image sans preuves.
+
+Lecture d'un SBOM (à compléter après l'exécution sur `main`) :
+
+| Type | Composant | Version |
+|---|---|---|
+| Paquet système (Alpine) | A_COMPLETER | A_COMPLETER |
+| Bibliothèque applicative (Java) | A_COMPLETER | A_COMPLETER |
+
