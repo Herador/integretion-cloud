@@ -1,7 +1,7 @@
 # ---- Étape 1 : compilation ----
 # Image contenant Maven et Java 21 : pas besoin d'installer Java sur ton PC.
 # Tag lisible + digest : le tag dit l'intention, le digest fige le contenu exact
-FROM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS build
+FROM maven:3.10.0-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c AS build
 WORKDIR /build
 
 # On télécharge d'abord les dépendances : Docker met cette étape en cache
@@ -18,7 +18,7 @@ RUN mvn -B package -DskipTests=${SKIP_TESTS}
 
 # ---- Étape 2 : exécution ----
 # Image légère avec seulement le JRE (pas Maven, pas le code source).
-FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
+FROM eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89
 WORKDIR /app
 
 # On n'exécute pas l'application en root (bonne pratique de sécurité)
