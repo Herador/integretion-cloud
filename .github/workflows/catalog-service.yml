@@ -131,11 +131,19 @@ jobs:
     needs: image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    # Permissions ajoutées uniquement pour ce job (le reste du workflow garde contents: read)
+    permissions:
+      contents: read
+      id-token: write          # identité OIDC du workflow : signature sans clé et attestations
+      attestations: write      # enregistrement des attestations auprès de GitHub
+      security-events: write   # publication du rapport Trivy (SARIF) dans l'onglet Security
     defaults:
       run:
         working-directory: .
     env:
+      IMAGE_NAME: docker.io/herador/catalog-service
+      DIGEST: ${{ needs.image.outputs.digest }}
       IMAGE: docker.io/herador/catalog-service@${{ needs.image.outputs.digest }}
     steps:
       - name: Image visée
@@ -157,3 +165,96 @@ jobs:
           output-file: catalog-sbom.spdx.json
           artifact-name: catalog-sbom.spdx.json
           upload-artifact-retention: 7
+
+      # ---- 6. Signer et attester le digest ----
+
+      # La signature Cosign est stockée dans le registre, à côté de l'image
+      - name: Connexion à Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Installation de Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Sans clé : certificat éphémère délivré pour l'identité OIDC de ce workflow
+      - name: Signature Cosign
+        run: cosign sign --yes "$IMAGE"
+
+      # Sans sbom-path ni predicate : provenance SLSA (dépôt, commit, workflow)
+      - name: Attestation de provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.DIGEST }}
+
+      - name: Attestation du SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: catalog-sbom.spdx.json
+
+      # ---- 7. Vérifier avant de scanner ----
+
+      - name: Vérification de la signature
+        env:
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          cosign verify \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$IMAGE"
+          {
+            echo "### Signature Cosign vérifiée"
+            echo "Identité du certificat : \`$IDENTITY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Vérification des attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Provenance (type par défaut : https://slsa.dev/provenance/v1)
+          gh attestation verify "oci://$IMAGE" --repo "${{ github.repository }}" \
+            --format json > provenance.json
+          # SBOM : on limite la vérification au type de prédicat SPDX
+          spdx="$(jq -r '.spdxVersion' catalog-sbom.spdx.json | sed 's/^SPDX-//')"
+          gh attestation verify "oci://$IMAGE" --repo "${{ github.repository }}" \
+            --predicate-type "https://spdx.dev/Document/v$spdx"
+          # Éléments repris dans le compte rendu (section 8)
+          {
+            echo "### Provenance vérifiée"
+            jq -r '.[0].verificationResult.statement.predicate.buildDefinition.externalParameters.workflow
+              | "Dépôt : \(.repository) | Workflow : \(.path) | Ref : \(.ref)"' provenance.json || true
+            jq -r '.[0].verificationResult.statement.predicate.buildDefinition.resolvedDependencies[0]
+              | "Commit source : \(.digest.gitCommit)"' provenance.json || true
+            echo "### Exemples de composants du SBOM"
+            jq -r '[.packages[].externalRefs[]? | select(.referenceType == "purl") | .referenceLocator]
+              | (map(select(startswith("pkg:apk/")))[0]), (map(select(startswith("pkg:maven/")))[0])' \
+              catalog-sbom.spdx.json || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Même digest que celui qui vient d'être signé et vérifié, jamais latest
+      - name: Scan Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: sarif
+          output: catalog-trivy.sarif
+
+      - name: Rapport Trivy dans l'onglet Security
+        if: always() && hashFiles('catalog-trivy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: catalog-trivy.sarif
+          category: trivy-catalog-service
+
+      - name: Rapport Trivy en artefact
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: catalog-trivy-report
+          path: catalog-trivy.sarif
+          retention-days: 7
+          if-no-files-found: warn
