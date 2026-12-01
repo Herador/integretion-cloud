@@ -21,10 +21,11 @@ on:
 permissions:
   contents: read
 
-# Un nouveau push sur la même branche annule l'exécution devenue obsolète
+# Un nouveau push sur une PR annule l'exécution devenue obsolète.
+# Sur main, on n'annule jamais : une publication ne doit pas être interrompue entre push et preuves.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -92,6 +93,9 @@ jobs:
     needs: [tests, quality]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Digest renvoyé par Buildx : identité exacte de l'image publiée, transmise aux jobs suivants
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -106,6 +110,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Construction (et publication sur main)
+        id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: catalog-service
@@ -118,3 +123,37 @@ jobs:
           # Cache des couches Docker dans le cache GitHub Actions
           cache-from: type=gha,scope=catalog-service
           cache-to: type=gha,mode=max,scope=catalog-service
+
+  # ---- Chaîne logicielle : uniquement après publication sur main ----
+  # Toutes les preuves portent sur image@digest, jamais sur un tag.
+  supply-chain:
+    name: Catalog supply chain
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    env:
+      IMAGE: docker.io/herador/catalog-service@${{ needs.image.outputs.digest }}
+    steps:
+      - name: Image visée
+        run: |
+          if [ "${{ needs.image.outputs.digest }}" = "" ]; then
+            echo "Aucun digest reçu du job image" >&2
+            exit 1
+          fi
+          echo "Image : $IMAGE"
+          echo "### Image visée" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # SBOM SPDX de l'image publiée, générée par Syft sur image@digest
+      - name: SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}
+          format: spdx-json
+          output-file: catalog-sbom.spdx.json
+          artifact-name: catalog-sbom.spdx.json
+          upload-artifact-retention: 7
